@@ -1,0 +1,9 @@
+<package format="2">
+  <name>mbm_validate</name>
+  <version>0.0.1</version>
+  <description>Replication helper: checks validity of MotionBenchMaker datasets (start/goal/path).</description>
+  <maintainer email="none@example.com">replication</maintainer>
+  <license>BSD</license>
+  <buildtool_depend>catkin</buildtool_depend>
+  <depend>motion_bench_maker</depend>
+</package>

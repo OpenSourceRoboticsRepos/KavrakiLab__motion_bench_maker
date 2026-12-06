@@ -1,0 +1,66 @@
+#### Headless, CPU-only replication image for MotionBenchMaker (RAL 2022).
+####
+#### Same recipe as the upstream docker/Dockerfile (ROS Noetic + MoveIt + robowflex +
+#### robowflex_resources + gl_depth_sim, catkin Release build) but:
+####   * builds the LOCAL checkout of motion_bench_maker (COPY) instead of cloning master,
+####   * pins robowflex / robowflex_resources / gl_depth_sim to the commits used here,
+####   * limits the build to 3 parallel jobs (catkin build -j3 -p1),
+####   * adds the headless demo/benchmark scripts in docker/demo/.
+####
+#### Build (from the repository root):
+####   docker build --progress=plain -f docker/Dockerfile.demo -t osrr/kavrakilab__motion_bench_maker:demo .
+####
+#### Pre-generated datasets (not in git; ~130 MB zip for fetch+panda) are fetched with
+####   docker/fetch_datasets.sh <dir>            # -> <dir>/problems/{box_fetch,cage_panda,...}
+#### and mounted at /ws/src/motion_bench_maker/problems_dl.
+####
+#### Run the full demo (dataset generation + benchmark on pre-generated problems):
+####   docker run --rm --cpus=3 --name osrr_mbm -e ROS_DOMAIN_ID=325 \
+####     -v <dir>/problems:/ws/src/motion_bench_maker/problems_dl:ro \
+####     -v <out>:/out osrr/kavrakilab__motion_bench_maker:demo
+#### Options (env): DEMO_GEN_SAMPLES (default 5), DEMO_BENCH_PROBLEMS (default 10),
+####   DEMO_BENCH_RUNS (default 1), DEMO_TIME (default 60 s, as in the paper),
+####   DEMO_SCENES (default "bookshelf_tall_fetch kitchen_fetch table_bars_fetch cage_fetch" = the 4 Fetch scenes of paper Fig. 9),
+####   DEMO_PLANNERS (default "BiEST_0_50,BKPIECE_0_50,RRTConnect_0_50,BiEST_2_00,BKPIECE_2_00,RRTConnect_2_00"),
+####   DEMO_GEN_CONFIGS (default "box_fetch:RRTConnect_DEFAULT kitchen_panda:RRTConnect_0_50"),
+####   DEMO_PAR (parallel benchmark processes, default 3), DEMO_SKIP_GEN / DEMO_SKIP_BENCH=1.
+#### Prints "[demo] RESULT: PASS|FAIL".
+FROM ros:noetic-ros-base-focal
+
+SHELL ["/bin/bash", "-c"]
+
+RUN apt-get update && \
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      build-essential git python3-catkin-tools libhdf5-dev libpcl-dev zip unzip wget \
+      ros-noetic-moveit ros-noetic-eigen-conversions ros-noetic-tf-conversions \
+      ros-noetic-pcl-conversions ros-noetic-fcl ros-noetic-octomap-msgs \
+      libglfw3-dev libglew-dev python3-yaml python3-numpy psmisc && \
+    rm -rf /var/lib/apt/lists/*
+
+ARG ROBOWFLEX_COMMIT=77cf34861b05f1acf7dfe007c966ad82d1365480
+ARG RESOURCES_COMMIT=fb37f078fe27d5327781913ee130c3f0f2d70c0b
+ARG GLDS_COMMIT=06e33a83c3a8bedb5800d4ee4813e6d4dd761a04
+
+WORKDIR /ws
+RUN mkdir -p src && cd src && \
+    git clone https://github.com/KavrakiLab/robowflex.git && git -C robowflex checkout ${ROBOWFLEX_COMMIT} && \
+    rm -r robowflex/robowflex_dart robowflex/robowflex_tesseract robowflex/robowflex_visualization && \
+    git clone https://github.com/KavrakiLab/robowflex_resources && git -C robowflex_resources checkout ${RESOURCES_COMMIT} && \
+    git clone https://github.com/KavrakiLab/gl_depth_sim && git -C gl_depth_sim checkout ${GLDS_COMMIT} && \
+    rm -r gl_depth_sim/roscpp_gl_depth_sim_demos && \
+    rm -rf */.git robowflex/*/.git
+
+RUN source /opt/ros/noetic/setup.bash && \
+    catkin config --extend /opt/ros/noetic --cmake-args -DCMAKE_BUILD_TYPE=Release && \
+    catkin build -j3 -p1 --no-status --no-notify
+
+COPY . /ws/src/motion_bench_maker
+# Replication helper package (dataset validity checker), see docker/mbm_validate/validate.cpp
+COPY docker/mbm_validate /ws/src/mbm_validate
+RUN rm -rf /ws/src/motion_bench_maker/.git && \
+    source /opt/ros/noetic/setup.bash && \
+    catkin build -j3 -p1 --no-status --no-notify motion_bench_maker mbm_validate && \
+    sed -i "s#/opt/ros/\$ROS_DISTRO/setup.bash#/ws/devel/setup.bash#g" /ros_entrypoint.sh
+
+ENV ROS_MASTER_URI=http://localhost:11625
+CMD ["bash", "/ws/src/motion_bench_maker/docker/demo/run_demo.sh"]
